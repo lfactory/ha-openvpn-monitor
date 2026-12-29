@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "OpenVPN Monitor",
+        "description": "Select a readable OpenVPN status-version 2 CSV file accessible to Home Assistant. If using Docker, mount its parent directory read-only to detect file replacement.",
+        "data": {
+          "server_name": "Server name",
+          "status_path": "Status file path",
+          "stale_after": "Status timeout (seconds)"
+        },
+        "data_description": {
+          "status_path": "Absolute path as seen by Home Assistant (inside the container if using Docker).",
+          "stale_after": "Must exceed the OpenVPN status update interval."
+        }
+      }
+    },
+    "error": {
+      "absolute_path": "Enter an absolute path.",
+      "invalid_path": "The status file path is invalid. Check the path and any symbolic links.",
+      "file_not_found": "Status file not found. Check the OpenVPN status path. If Home Assistant runs in Docker, mount the parent directory and use the path inside the container.",
+      "permission_denied": "Permission denied. The Home Assistant process must have read access to the status file and search (execute) access to its parent directories. Check the Linux owner, group and permissions.",
+      "directory_permission_denied": "Permission denied for the status directory. Home Assistant must have read and search (execute) access to the parent directory to monitor file changes.",
+      "cannot_read": "Cannot read the status file. Check that the file is available and there are no filesystem errors.",
+      "cannot_watch": "Cannot watch the status directory with inotify. Check that it is a local Linux filesystem with inotify support and that inotify resource limits have not been reached.",
+      "invalid_status": "The file is not a complete OpenVPN status-version 2 CSV file. Check status-version 2 in the OpenVPN configuration and retry after the next status update."
+    },
+    "abort": {
+      "already_configured": "This status file has already been configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "OpenVPN Monitor options",
+        "data": {
+          "stale_after": "Status timeout (seconds)"
+        }
+      }
+    }
+  }
+}

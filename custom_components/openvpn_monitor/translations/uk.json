@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "OpenVPN Monitor",
+        "description": "Вкажіть доступний Home Assistant CSV-файл OpenVPN status-version 2. Якщо використовуєте Docker, змонтуйте його батьківський каталог лише для читання.",
+        "data": {
+          "server_name": "Назва сервера",
+          "status_path": "Шлях до status-файлу",
+          "stale_after": "Тайм-аут актуальності (секунди)"
+        },
+        "data_description": {
+          "status_path": "Абсолютний шлях, доступний Home Assistant (усередині контейнера, якщо використовуєте Docker).",
+          "stale_after": "Має перевищувати інтервал оновлення status-файлу."
+        }
+      }
+    },
+    "error": {
+      "absolute_path": "Введіть абсолютний шлях.",
+      "invalid_path": "Некоректний шлях до status-файлу. Перевірте шлях і символічні посилання.",
+      "file_not_found": "Status-файл не знайдено. Перевірте шлях у конфігурації OpenVPN. Якщо Home Assistant працює в Docker, змонтуйте батьківський каталог і вкажіть шлях усередині контейнера.",
+      "permission_denied": "Відмовлено в доступі. Процесу Home Assistant потрібні право читання status-файлу та право проходу (x) через батьківські каталоги. Перевірте власника, групу та права Linux.",
+      "directory_permission_denied": "Відмовлено в доступі до каталогу status-файлу. Для відстеження змін Home Assistant потрібні права читання та проходу (x) до батьківського каталогу.",
+      "cannot_read": "Не вдалося прочитати status-файл. Перевірте доступність файлу та відсутність помилок файлової системи.",
+      "cannot_watch": "Не вдалося відстежувати каталог через inotify. Перевірте підтримку inotify локальною файловою системою Linux та ліміти ресурсів inotify.",
+      "invalid_status": "Файл не є повним CSV OpenVPN status-version 2. Перевірте параметр status-version 2 у конфігурації OpenVPN і повторіть спробу після наступного оновлення."
+    },
+    "abort": {
+      "already_configured": "Цей status-файл уже налаштований."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Налаштування OpenVPN Monitor",
+        "data": {
+          "stale_after": "Тайм-аут актуальності (секунди)"
+        }
+      }
+    }
+  }
+}
