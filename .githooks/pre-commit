@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+git diff --cached --check
+
+if git diff --cached --quiet -- custom_components tests pyproject.toml requirements-lint.txt; then
+    exit 0
+fi
+
+# Export the index so Ruff sees the staged versions of partially staged files.
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
+
+# Stream the snapshot so Docker does not need access to the host temp directory.
+tar -cf - -C "$snapshot" . |
+    docker run --rm -i --user nobody \
+        --env HOME=/tmp \
+        --env PIP_USER=1 \
+        --env RUFF_NO_CACHE=true \
+        python:3.14.10-slim bash -ec '
+            mkdir /tmp/checkout
+            tar -xf - -C /tmp/checkout
+            cd /tmp/checkout
+            python -m pip install --quiet -r requirements-lint.txt
+            python -m ruff check custom_components tests
+            python -m ruff format --check custom_components tests
+        '

@@ -1,0 +1,16 @@
+{
+  "domain": "openvpn_monitor",
+  "name": "OpenVPN Monitor",
+  "categories": ["computers_network.monitoring"],
+  "codeowners": ["@rlutsenko"],
+  "config_flow": true,
+  "connectivity": ["host"],
+  "documentation": "https://github.com/lfactory/ha-openvpn-monitor#readme",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/lfactory/ha-openvpn-monitor/issues",
+  "requirements": [
+    "asyncinotify>=4.4.4"
+  ],
+  "version": "0.1.0"
+}
