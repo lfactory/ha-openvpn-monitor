@@ -31,22 +31,14 @@ def _remove_undefined_client(hass: HomeAssistant, entry: OpenVPNConfigEntry) -> 
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if device.identifiers != {(DOMAIN, client_id)}:
             continue
-        # HA 2026.12 owns each device by a single config entry; older HA
-        # releases used a set. Never remove a shared or merged device.
-        owner = getattr(device, "config_entry_id", None)
-        if owner is not None:
-            if owner != entry.entry_id:
-                continue
-        elif device.config_entries != {entry.entry_id}:
-            continue
-        if getattr(device, "composite_device_id", None) is not None:
+        # Preserve devices split from a shared device during registry migration.
+        if device.composite_device_id is not None:
             continue
         if er.async_entries_for_device(
             entities, device.id, include_disabled_entities=True
         ):
             continue
-        children = getattr(dr, "async_entries_for_parent_device", None)
-        if children is not None and children(devices, device.id):
+        if dr.async_entries_for_parent_device(devices, device.id):
             continue
         devices.async_remove_device(device.id)
 

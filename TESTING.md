@@ -156,8 +156,6 @@ but is not the official ARM64 Home Assistant Container image.
   using its registry UUID (`via_device_id`). The real HA smoke test verifies
   initial and dynamically discovered clients, stable server/client device IDs
   and links across reload, and no deprecation warnings from this integration.
-  The older DeviceInfo API fallback was retained, but was not retested in this
-  revision.
 - All seven existing HA smoke scenarios passed: config flow and entities,
   disconnected client, new client discovery, stale deadline, recovery/reload,
   options flow, and watcher/timer cleanup on unload.
