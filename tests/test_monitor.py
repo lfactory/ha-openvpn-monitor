@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ def status(
     client=True,
     client_id=10653,
     real_address="192.0.2.10:53924",
+    peer_id=1,
 ):
     result = [
         "TITLE,OpenVPN 2.6.19 aarch64-unknown-linux-gnu",
@@ -29,7 +31,7 @@ def status(
     if client:
         result.append(
             f"CLIENT_LIST,test-client,{real_address},10.8.0.3,,{received},{sent},"
-            f"2026-12-28 13:40:47,1798465247,UNDEF,{client_id},1,AES-256-GCM"
+            f"2026-12-28 13:40:47,1798465247,UNDEF,{client_id},{peer_id},AES-256-GCM"
         )
     result.append(
         "HEADER,ROUTING_TABLE,Virtual Address,Common Name,Real Address,Last Ref,Last Ref (time_t)"
@@ -68,6 +70,25 @@ class ParserTests(unittest.TestCase):
 
     def test_no_clients(self):
         self.assertEqual(self.parse(status(client=False)).sessions, ())
+
+    def test_peer_id_accepts_24_bit_values_and_status_sentinels(self):
+        for value, expected in (
+            (0, 0),
+            (0xFFFFFE, 0xFFFFFE),
+            (0xFFFFFF, 0xFFFFFF),
+            (0xFFFFFFFF, 0xFFFFFFFF),
+            ("", None),
+            ("UNDEF", None),
+        ):
+            with self.subTest(peer_id=value):
+                self.assertEqual(
+                    self.parse(status(peer_id=value)).sessions[0].peer_id, expected
+                )
+
+    def test_peer_id_rejects_out_of_range_values(self):
+        for value in (-1, 0x1000000, 0xFFFFFFFE, 0x100000000):
+            with self.subTest(peer_id=value), self.assertRaises(StatusError):
+                self.parse(status(peer_id=value))
 
     def test_undefined_common_name_is_not_a_client(self):
         data = status()
@@ -269,6 +290,18 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
         (self.path.parent / "unrelated.log").write_text("hello")
         await asyncio.sleep(0.25)
         self.assertEqual(self.reads, count)
+
+    async def test_recover_read_permission_without_rewriting_file(self):
+        for target in (self.path, self.path.parent):
+            with self.subTest(target=target):
+                mode = stat.S_IMODE(target.stat().st_mode)
+                target.chmod(0)
+                try:
+                    error = await asyncio.wait_for(self.errors.get(), timeout=3)
+                    self.assertIsInstance(error, PermissionError)
+                finally:
+                    target.chmod(mode)
+                self.assertEqual(await self.next_snapshot(), self.initial)
 
     async def test_inplace_open_file_modify_without_close(self):
         # Mimic OpenVPN: seek, write, truncate, keep fd open.

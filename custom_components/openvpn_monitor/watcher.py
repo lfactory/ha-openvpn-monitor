@@ -16,6 +16,7 @@ WATCH_MASK = (
     | Mask.MOVED_TO
     | Mask.DELETE
     | Mask.MOVED_FROM
+    # Permission changes can make an unreadable status file readable again.
     | Mask.ATTRIB
     | Mask.DELETE_SELF
     | Mask.MOVE_SELF
@@ -44,6 +45,7 @@ async def watch_status(
 
     changed = asyncio.Event()
     generation = 0
+    file_name = Path(path.name)
 
     with Inotify() as watcher:
         watcher.add_watch(path.parent, WATCH_MASK | Mask.ONLYDIR)
@@ -53,7 +55,12 @@ async def watch_status(
             async for event in watcher:
                 if event.mask & (Mask.IGNORED | Mask.DELETE_SELF | Mask.MOVE_SELF):
                     raise OSError("Status directory watch was lost")
-                if event.mask & Mask.Q_OVERFLOW or event.name == Path(path.name):
+                name = event.name
+                if (
+                    event.mask & Mask.Q_OVERFLOW
+                    or name == file_name
+                    or (name is None and event.mask & Mask.ATTRIB)
+                ):
                     generation += 1
                     changed.set()
             raise OSError("Inotify iterator stopped")

@@ -3,9 +3,11 @@
 import asyncio
 import logging
 import time
+from asyncio import sleep
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -25,6 +27,8 @@ from .parser import parse_status
 from .watcher import watch_status
 
 _LOGGER = logging.getLogger(__name__)
+_MAX_WATCH_RETRY_DELAY = 60
+_STABLE_WATCH_SECONDS = 60
 
 type OpenVPNConfigEntry = ConfigEntry[OpenVPNCoordinator]
 
@@ -51,6 +55,8 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
         self._task: asyncio.Task[None] | None = None
         self._deadline: asyncio.TimerHandle | None = None
         self._last_error: str | None = None
+        # A delayed Store save has no completion notification. Flush on unload
+        # if discovery changed during this load, even if its timer already ran.
         self._clients_dirty = False
         self.data = None
 
@@ -67,7 +73,10 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
             }
             if UNDEFINED_CLIENT_NAME in names:
                 # Clean up the placeholder persisted by earlier builds.
-                await self._store.async_save({"clients": sorted(self.known_clients)})
+                await self._store.async_save(self._client_data())
+
+    def _client_data(self) -> Mapping[str, object]:
+        return {"clients": sorted(self.known_clients)}
 
     @callback
     def async_start(self) -> None:
@@ -82,7 +91,7 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
         if self._clients_dirty:
-            await self._store.async_save({"clients": sorted(self.known_clients)})
+            await self._store.async_save(self._client_data())
             self._clients_dirty = False
 
     async def _read(self) -> Snapshot:
@@ -90,11 +99,20 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
 
     async def _run(self) -> None:
         delay = 1
+        received_snapshot = False
+
+        def publish(snapshot: Snapshot) -> None:
+            nonlocal received_snapshot
+            received_snapshot = True
+            self._publish(snapshot)
+
         while True:
+            received_snapshot = False
+            started = monotonic()
             try:
                 await watch_status(
                     self.path,
-                    self._publish,
+                    publish,
                     self._read_error,
                     debounce=DEBOUNCE_SECONDS,
                     read=self._read,
@@ -102,9 +120,11 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
             except (OSError, ExceptionGroup) as exc:
                 self._read_error(exc)
                 self._unavailable()
+                if received_snapshot and monotonic() - started >= _STABLE_WATCH_SECONDS:
+                    delay = 1
                 # Recovery only after a failed watcher, not normal polling.
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 60)
+                await sleep(delay)
+                delay = min(delay * 2, _MAX_WATCH_RETRY_DELAY)
 
     @callback
     def _cancel_deadline(self) -> None:
@@ -113,10 +133,10 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
             self._deadline = None
 
     @callback
-    def _unavailable(self) -> None:
+    def _unavailable(self, *, notify_if_already_unavailable: bool = False) -> None:
         self._cancel_deadline()
         self.rates = {}
-        if self.data is not None:
+        if self.data is not None or notify_if_already_unavailable:
             self.async_set_updated_data(None)
 
     @callback
@@ -134,31 +154,28 @@ class OpenVPNCoordinator(DataUpdateCoordinator[Snapshot | None]):
     @callback
     def _publish(self, snapshot: Snapshot) -> None:
         self._last_error = None
+        timestamp_changed = self.last_timestamp != snapshot.timestamp
         self.last_timestamp = snapshot.timestamp
-        new_names = snapshot.names - self.known_clients
+        names = snapshot.names
+        new_names = names - self.known_clients
         if new_names:
             self.known_clients.update(new_names)
             self._clients_dirty = True
-            self._store.async_delay_save(
-                lambda: {"clients": sorted(self.known_clients)}, 1
-            )
-        self._cancel_deadline()
+            self._store.async_delay_save(self._client_data, 1)
         age = time.time() - snapshot.timestamp
         if age >= self.stale_after or age < -5:
-            # An old/future status file cannot prove server reachability.
-            self._unavailable()
-            # Ensure newly discovered devices/timestamp are visible even while stale.
-            self.async_set_updated_data(None)
+            self._unavailable(
+                notify_if_already_unavailable=timestamp_changed or bool(new_names)
+            )
             return
+        self._cancel_deadline()
         self._deadline = asyncio.get_running_loop().call_later(
             self.stale_after - age, self._unavailable
         )
         if snapshot == self.data:
             return
         previous = self.data
-        self.rates = {
-            name: traffic_rates(previous, snapshot, name) for name in snapshot.names
-        }
+        self.rates = {name: traffic_rates(previous, snapshot, name) for name in names}
         self.async_set_updated_data(snapshot)
 
     @property

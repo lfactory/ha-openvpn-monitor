@@ -1,12 +1,14 @@
 """Server and client sensors."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import override
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory, UnitOfDataRate, UnitOfInformation
@@ -15,99 +17,209 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import OpenVPNConfigEntry, OpenVPNCoordinator
 from .entity import OpenVPNEntity, add_discovered_clients
+from .models import Session, Snapshot
 
-type _SensorDescription = tuple[
-    str, str, SensorDeviceClass | None, str | None, EntityCategory | None, bool
-]
+type _Value = int | float | str | datetime | None
+type _Attributes = Mapping[str, int | list[str]]
 
-# Each definition describes a measurement or diagnostic, not a persistent traffic total.
-SERVER_SENSORS: tuple[_SensorDescription, ...] = (
-    ("connected_clients", "Connected clients", None, None, None, False),
-    (
-        "last_update",
-        "Last status update",
-        SensorDeviceClass.TIMESTAMP,
-        None,
-        None,
-        False,
+
+@dataclass(frozen=True, kw_only=True)
+class _SensorDescription(SensorEntityDescription):
+    name: str = field()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ServerSensorDescription(_SensorDescription):
+    value_fn: Callable[[OpenVPNCoordinator], _Value]
+    available_fn: Callable[[OpenVPNCoordinator], bool] = lambda coordinator: (
+        coordinator.data is not None
+    )
+    attributes_fn: Callable[[Snapshot], _Attributes] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ClientSensorDescription(_SensorDescription):
+    value_fn: Callable[[_ClientSensor, tuple[Session, ...]], _Value]
+    available_when_disconnected: bool = False
+    attributes_fn: Callable[[tuple[Session, ...]], _Attributes] | None = None
+
+
+def _snapshot_value(
+    value_fn: Callable[[Snapshot], _Value],
+) -> Callable[[OpenVPNCoordinator], _Value]:
+    def value(coordinator: OpenVPNCoordinator) -> _Value:
+        snapshot = coordinator.data
+        return value_fn(snapshot) if snapshot is not None else None
+
+    return value
+
+
+def _received(sessions: tuple[Session, ...]) -> int:
+    return sum(session.received for session in sessions)
+
+
+def _sent(sessions: tuple[Session, ...]) -> int:
+    return sum(session.sent for session in sessions)
+
+
+def _queue_length(snapshot: Snapshot) -> int | None:
+    try:
+        return int(dict(snapshot.global_stats)["Max bcast/mcast queue length"])
+    except ValueError, KeyError:
+        return None
+
+
+def _last_route(
+    sensor: _ClientSensor, _sessions: tuple[Session, ...]
+) -> datetime | None:
+    snapshot = sensor.coordinator.data
+    if snapshot is None:
+        return None
+    last_ref = max(
+        (route.last_ref for route in snapshot.routes if route.name == sensor.client),
+        default=None,
+    )
+    return (
+        datetime.fromtimestamp(last_ref, tz=timezone.utc)
+        if last_ref is not None
+        else None
+    )
+
+
+def _address_sensor(
+    key: str,
+    name: str,
+    select: Callable[[Session], tuple[str | None, ...]],
+    *,
+    diagnostic: bool = False,
+) -> _ClientSensorDescription:
+    def addresses(sessions: tuple[Session, ...]) -> list[str]:
+        return sorted(
+            {address for session in sessions for address in select(session) if address}
+        )
+
+    def first_address(
+        _sensor: _ClientSensor, sessions: tuple[Session, ...]
+    ) -> str | None:
+        return next(iter(addresses(sessions)), None)
+
+    return _ClientSensorDescription(
+        key=key,
+        name=name,
+        value_fn=first_address,
+        attributes_fn=lambda sessions: {"addresses": addresses(sessions)},
+        entity_category=EntityCategory.DIAGNOSTIC if diagnostic else None,
+        entity_registry_enabled_default=not diagnostic,
+    )
+
+
+# Byte counters describe active sessions and may decrease on disconnect.
+SERVER_SENSORS = (
+    _ServerSensorDescription(
+        key="connected_clients",
+        name="Connected clients",
+        value_fn=_snapshot_value(lambda snapshot: len(snapshot.names)),
+        attributes_fn=lambda snapshot: {"active_sessions": len(snapshot.sessions)},
     ),
-    (
-        "received",
-        "Session upload",
-        SensorDeviceClass.DATA_SIZE,
-        UnitOfInformation.BYTES,
-        None,
-        False,
+    _ServerSensorDescription(
+        key="last_update",
+        name="Last status update",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda coordinator: coordinator.last_update_time,
+        available_fn=lambda coordinator: coordinator.last_timestamp is not None,
     ),
-    (
-        "sent",
-        "Session download",
-        SensorDeviceClass.DATA_SIZE,
-        UnitOfInformation.BYTES,
-        None,
-        False,
+    _ServerSensorDescription(
+        key="received",
+        name="Session upload",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        value_fn=_snapshot_value(lambda snapshot: _received(snapshot.sessions)),
     ),
-    (
-        "queue",
-        "Max broadcast/multicast queue length",
-        None,
-        None,
-        EntityCategory.DIAGNOSTIC,
-        True,
+    _ServerSensorDescription(
+        key="sent",
+        name="Session download",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        value_fn=_snapshot_value(lambda snapshot: _sent(snapshot.sessions)),
+    ),
+    _ServerSensorDescription(
+        key="queue",
+        name="Max broadcast/multicast queue length",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=_snapshot_value(_queue_length),
     ),
 )
-CLIENT_SENSORS: tuple[_SensorDescription, ...] = (
-    ("vpn_ip", "VPN IP", None, None, None, False),
-    ("sessions", "Active sessions", None, None, None, False),
-    (
-        "connected_since",
-        "Connected since",
-        SensorDeviceClass.TIMESTAMP,
-        None,
-        None,
-        False,
+CLIENT_SENSORS = (
+    _address_sensor(
+        "vpn_ip", "VPN IP", lambda session: (session.vpn_ip, session.vpn_ipv6)
     ),
-    (
-        "received",
-        "Session upload",
-        SensorDeviceClass.DATA_SIZE,
-        UnitOfInformation.BYTES,
-        None,
-        False,
+    _ClientSensorDescription(
+        key="sessions",
+        name="Active sessions",
+        value_fn=lambda _sensor, sessions: len(sessions),
+        available_when_disconnected=True,
     ),
-    (
-        "sent",
-        "Session download",
-        SensorDeviceClass.DATA_SIZE,
-        UnitOfInformation.BYTES,
-        None,
-        False,
+    _ClientSensorDescription(
+        key="connected_since",
+        name="Connected since",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda _sensor, sessions: datetime.fromtimestamp(
+            min(session.connected_at for session in sessions), tz=timezone.utc
+        ),
     ),
-    (
-        "upload_rate",
-        "Upload speed",
-        SensorDeviceClass.DATA_RATE,
-        UnitOfDataRate.BITS_PER_SECOND,
-        None,
-        False,
+    _ClientSensorDescription(
+        key="received",
+        name="Session upload",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        value_fn=lambda _sensor, sessions: _received(sessions),
     ),
-    (
-        "download_rate",
-        "Download speed",
-        SensorDeviceClass.DATA_RATE,
-        UnitOfDataRate.BITS_PER_SECOND,
-        None,
-        False,
+    _ClientSensorDescription(
+        key="sent",
+        name="Session download",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        value_fn=lambda _sensor, sessions: _sent(sessions),
     ),
-    ("real_address", "Real address", None, None, EntityCategory.DIAGNOSTIC, True),
-    ("cipher", "Data channel cipher", None, None, EntityCategory.DIAGNOSTIC, True),
-    (
-        "last_route",
-        "Last route activity",
-        SensorDeviceClass.TIMESTAMP,
-        None,
-        EntityCategory.DIAGNOSTIC,
-        True,
+    _ClientSensorDescription(
+        key="upload_rate",
+        name="Upload speed",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BITS_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda sensor, _sessions: sensor.rates[0],
+    ),
+    _ClientSensorDescription(
+        key="download_rate",
+        name="Download speed",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BITS_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda sensor, _sessions: sensor.rates[1],
+    ),
+    _address_sensor(
+        "real_address",
+        "Real address",
+        lambda session: (session.real_ip,),
+        diagnostic=True,
+    ),
+    _ClientSensorDescription(
+        key="cipher",
+        name="Data channel cipher",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda _sensor, sessions: (
+            ", ".join(sorted({session.cipher for session in sessions}))[:255] or None
+        ),
+    ),
+    _ClientSensorDescription(
+        key="last_route",
+        name="Last route activity",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=_last_route,
     ),
 )
 
@@ -118,113 +230,95 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities([OpenVPNSensor(coordinator, desc) for desc in SERVER_SENSORS])
+    async_add_entities(
+        [_ServerSensor(coordinator, description) for description in SERVER_SENSORS]
+    )
     add_discovered_clients(
         entry,
         async_add_entities,
         lambda client: [
-            OpenVPNSensor(coordinator, desc, client) for desc in CLIENT_SENSORS
+            _ClientSensor(coordinator, description, client)
+            for description in CLIENT_SENSORS
         ],
     )
 
 
-class OpenVPNSensor(OpenVPNEntity, SensorEntity):
-    """A status-derived sensor."""
+class OpenVPNSensor[_Description: _SensorDescription](OpenVPNEntity, SensorEntity):
+    """Common description and identity for a status-derived sensor."""
+
+    entity_description: _Description
 
     def __init__(
         self,
         coordinator: OpenVPNCoordinator,
-        description: _SensorDescription,
+        description: _Description,
         client: str | None = None,
     ) -> None:
-        key, name, device_class, unit, category, disabled = description
-        super().__init__(coordinator, key, name, client)
-        self.key = key
-        self._attr_device_class = device_class
-        self._attr_native_unit_of_measurement = unit
-        self._attr_entity_category = category
-        self._attr_entity_registry_enabled_default = not disabled
-        if key in ("upload_rate", "download_rate"):
-            self._attr_state_class = SensorStateClass.MEASUREMENT
+        super().__init__(coordinator, description.key, description.name, client)
+        self.entity_description = description
+
+
+class _ServerSensor(OpenVPNSensor[_ServerSensorDescription]):
+    """Read server-wide values, including the last timestamp when stale."""
 
     @property
     @override
     def available(self) -> bool:
-        if self.key == "last_update":
-            return self.coordinator.last_timestamp is not None
-        if self.coordinator.data is None:
-            return False
-        return self.client is None or self.key == "sessions" or bool(self.sessions)
+        return self.entity_description.available_fn(self.coordinator)
 
     @property
     @override
-    def native_value(self) -> int | float | str | datetime | None:
+    def native_value(self) -> _Value:
+        return self.entity_description.value_fn(self.coordinator)
+
+    @property
+    @override
+    def extra_state_attributes(self) -> _Attributes | None:
         snapshot = self.coordinator.data
-        key = self.key
-        if key == "last_update":
-            return self.coordinator.last_update_time
-        if snapshot is None:
-            return None
-        if self.client is None:
-            if key == "connected_clients":
-                return len(snapshot.names)
-            if key == "received":
-                return sum(s.received for s in snapshot.sessions)
-            if key == "sent":
-                return sum(s.sent for s in snapshot.sessions)
-            if key == "queue":
-                try:
-                    return int(
-                        dict(snapshot.global_stats)["Max bcast/mcast queue length"]
-                    )
-                except ValueError, KeyError:
-                    return None
-        sessions = self.sessions
-        if key == "sessions":
-            return len(sessions)
-        if not sessions:
-            return None
-        if key == "vpn_ip":
-            addresses = sorted(
-                {ip for s in sessions for ip in (s.vpn_ip, s.vpn_ipv6) if ip}
-            )
-            return addresses[0] if addresses else None
-        if key == "real_address":
-            addresses = sorted({ip for s in sessions if (ip := s.real_ip) is not None})
-            return addresses[0] if addresses else None
-        if key == "cipher":
-            return ", ".join(sorted({s.cipher for s in sessions}))[:255] or None
-        if key == "received":
-            return sum(s.received for s in sessions)
-        if key == "sent":
-            return sum(s.sent for s in sessions)
-        if key == "connected_since":
-            return datetime.fromtimestamp(
-                min(s.connected_at for s in sessions), tz=timezone.utc
-            )
-        if key in ("upload_rate", "download_rate") and self.client is not None:
-            rates = self.coordinator.rates.get(self.client, (None, None))
-            return rates[0 if key == "upload_rate" else 1]
-        if key == "last_route":
-            refs = [r.last_ref for r in snapshot.routes if r.name == self.client]
-            return datetime.fromtimestamp(max(refs), tz=timezone.utc) if refs else None
-        return None
+        attributes_fn = self.entity_description.attributes_fn
+        return (
+            attributes_fn(snapshot) if attributes_fn and snapshot is not None else None
+        )
+
+
+class _ClientSensor(OpenVPNSensor[_ClientSensorDescription]):
+    """Read the current sessions and rates for one client."""
+
+    client: str
+
+    def __init__(
+        self,
+        coordinator: OpenVPNCoordinator,
+        description: _ClientSensorDescription,
+        client: str,
+    ) -> None:
+        super().__init__(coordinator, description, client)
+
+    @property
+    def rates(self) -> tuple[float | None, float | None]:
+        return self.coordinator.rates.get(self.client, (None, None))
 
     @property
     @override
-    def extra_state_attributes(self) -> Mapping[str, int | list[str]] | None:
-        if self.key == "vpn_ip" and self.sessions:
-            return {
-                "addresses": sorted(
-                    {ip for s in self.sessions for ip in (s.vpn_ip, s.vpn_ipv6) if ip}
-                )
-            }
-        if self.key == "real_address" and self.sessions:
-            return {
-                "addresses": sorted(
-                    {ip for s in self.sessions if (ip := s.real_ip) is not None}
-                )
-            }
-        if self.key == "connected_clients" and self.coordinator.data is not None:
-            return {"active_sessions": len(self.coordinator.data.sessions)}
+    def available(self) -> bool:
+        return self.coordinator.data is not None and (
+            self.entity_description.available_when_disconnected or bool(self.sessions)
+        )
+
+    @property
+    @override
+    def native_value(self) -> _Value:
+        if self.coordinator.data is None:
+            return None
+        sessions = self.sessions
+        if not sessions and not self.entity_description.available_when_disconnected:
+            return None
+        return self.entity_description.value_fn(self, sessions)
+
+    @property
+    @override
+    def extra_state_attributes(self) -> _Attributes | None:
+        attributes_fn = self.entity_description.attributes_fn
+        if attributes_fn and (sessions := self.sessions):
+            return attributes_fn(sessions)
         return None

@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
+from pytest_homeassistant.common import MockConfigEntry
 
 from tests.test_monitor import status
 
@@ -451,10 +453,158 @@ async def test_openvpn_monitor_lifecycle():
 
             coordinator = entry.runtime_data
             watcher_task = coordinator._task
-            assert await hass.config_entries.async_unload(entry.entry_id)
+            original_delay_save = coordinator._store.async_delay_save
+            with patch.object(
+                coordinator._store,
+                "async_delay_save",
+                side_effect=lambda data_func, _delay: original_delay_save(
+                    data_func, 3600
+                ),
+            ) as delayed_save:
+                write_snapshot(name="unload-client")
+                await wait_until(lambda: "unload-client" in coordinator.known_clients)
+                delayed_save.assert_called_once()
+                assert await hass.config_entries.async_unload(entry.entry_id)
             assert coordinator._task is None and watcher_task.done()
             assert coordinator._deadline is None
-            print("PASS: watcher stopped on unload")
+            saved = await Store(
+                hass, 1, f"openvpn_monitor.{entry.entry_id}"
+            ).async_load()
+            assert saved["clients"] == sorted(known | {"unload-client"})
+            print("PASS: watcher stopped and pending clients persisted on unload")
         finally:
             await hass.async_stop(force=True)
             frame_logger.removeHandler(frame_capture)
+
+
+@pytest.fixture
+async def openvpn_coordinator(hass, tmp_path):
+    from custom_components.openvpn_monitor.coordinator import OpenVPNCoordinator
+
+    entry = MockConfigEntry(
+        domain="openvpn_monitor",
+        title="OpenVPN Test",
+        data={"status_path": str(tmp_path / "status.log"), "stale_after": 10},
+    )
+    coordinator = OpenVPNCoordinator(hass, entry, "test-server")
+    entry.runtime_data = coordinator
+    yield coordinator
+    await coordinator.async_stop()
+
+
+@pytest.fixture
+async def openvpn_snapshot(openvpn_coordinator):
+    now = int(time.time())
+    data = status(ts=now).replace("1798465247", str(now - 120))
+    await openvpn_coordinator.hass.async_add_executor_job(
+        openvpn_coordinator.path.write_text, data
+    )
+    return await openvpn_coordinator._read()
+
+
+async def test_stale_snapshots_notify_once_per_visible_change(
+    openvpn_coordinator, openvpn_snapshot
+):
+    coordinator = openvpn_coordinator
+    updates = []
+
+    def listener():
+        updates.append(
+            (
+                coordinator.data,
+                coordinator.last_timestamp,
+                set(coordinator.known_clients),
+            )
+        )
+
+    remove_listener = coordinator.async_add_listener(listener)
+    try:
+        coordinator._publish(openvpn_snapshot)
+        assert len(updates) == 1
+        stale = replace(openvpn_snapshot, timestamp=openvpn_snapshot.timestamp - 30)
+        coordinator._publish(stale)
+        assert updates[1:] == [(None, stale.timestamp, {"test-client"})]
+        assert coordinator.rates == {}
+
+        coordinator._publish(stale)
+        assert len(updates) == 2
+
+        newer = replace(stale, timestamp=stale.timestamp + 1)
+        coordinator._publish(newer)
+        assert updates[2:] == [(None, newer.timestamp, {"test-client"})]
+
+        new_session = replace(newer.sessions[0], name="stale-client")
+        coordinator._publish(replace(newer, sessions=(*newer.sessions, new_session)))
+        assert updates[3:] == [(None, newer.timestamp, {"test-client", "stale-client"})]
+    finally:
+        remove_listener()
+
+
+async def test_watch_backoff_resets_only_after_a_stable_watch(
+    openvpn_coordinator, openvpn_snapshot, monkeypatch
+):
+    from custom_components.openvpn_monitor import coordinator as coordinator_module
+
+    clock = 0.0
+    delays = []
+    attempts = iter([(True, 0.1)] * 8 + [(False, 61), (True, 61), (False, 0.1)])
+
+    async def watch(_path, publish, _on_error, **_kwargs):
+        nonlocal clock
+        attempt = next(attempts, None)
+        if attempt is None:
+            raise asyncio.CancelledError
+        received_snapshot, elapsed = attempt
+        if received_snapshot:
+            publish(openvpn_snapshot)
+        clock += elapsed
+        raise OSError("Watch lost")
+
+    async def sleep(delay):
+        nonlocal clock
+        delays.append(delay)
+        clock += delay
+
+    monkeypatch.setattr(coordinator_module, "watch_status", watch)
+    monkeypatch.setattr(coordinator_module, "monotonic", lambda: clock)
+    monkeypatch.setattr(coordinator_module, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await openvpn_coordinator._run()
+
+    assert delays == [1, 2, 4, 8, 16, 32, 60, 60, 60, 1, 2]
+
+
+async def test_address_sensors_share_sorted_unique_values(
+    openvpn_coordinator, openvpn_snapshot
+):
+    from custom_components.openvpn_monitor.sensor import async_setup_entry
+
+    coordinator = openvpn_coordinator
+    session = replace(openvpn_snapshot.sessions[0], vpn_ipv6="2001:db8::2")
+    duplicate = replace(session, client_id=2, real_address="192.0.2.10:12345")
+    ipv6 = replace(session, client_id=3, vpn_ip="", real_address="[2001:db8::2]:12345")
+    coordinator._publish(replace(openvpn_snapshot, sessions=(ipv6, duplicate, session)))
+    entities = []
+    await async_setup_entry(coordinator.hass, coordinator.entry, entities.extend)
+
+    client_sensors = {
+        entity.entity_description.key: entity for entity in entities if entity.client
+    }
+    for key, expected in (
+        ("vpn_ip", ["10.8.0.3", "2001:db8::2"]),
+        ("real_address", ["192.0.2.10", "2001:db8::2"]),
+    ):
+        sensor = client_sensors[key]
+        assert sensor.available
+        assert sensor.native_value == expected[0]
+        assert sensor.extra_state_attributes == {"addresses": expected}
+
+    assert client_sensors["received"].state_class is None
+    assert client_sensors["sent"].state_class is None
+    assert client_sensors["cipher"].name == "Data channel cipher"
+    assert not client_sensors["cipher"].entity_registry_enabled_default
+    coordinator._publish(replace(openvpn_snapshot, sessions=()))
+    assert client_sensors["sessions"].available
+    assert client_sensors["sessions"].native_value == 0
+    assert client_sensors["vpn_ip"].native_value is None
+    assert client_sensors["vpn_ip"].extra_state_attributes is None

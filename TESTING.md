@@ -3,10 +3,11 @@
 ## Run locally with Docker
 
 Run these commands from the repository root with Docker running in Linux
-container mode. Each check starts a disposable Python 3.14.10 container,
-installs its dependencies there, and mounts the checkout read-only. The
-unprivileged container user lets the Home Assistant test exercise actual file
-and directory permission failures using temporary Linux files.
+container mode. Each check starts a disposable Python 3.14.10 container as
+the unprivileged user `nobody`, installs its dependencies there, and mounts
+the checkout read-only. The unit and Home Assistant tests use temporary Linux
+files to exercise actual file and directory permission failures. The watcher
+unit test also verifies recovery when permissions are restored without a write.
 
 ```bash
 docker_test() {
@@ -80,6 +81,8 @@ passing Hassfest and Marketplace jobs and a full GitHub release. See the
 The **CI** workflow runs Ruff lint and formatting, both Pytest suites, and
 strict mypy on `ubuntu-latest` with Python 3.14.10. The type check uses
 mypy 2.4.1, matching Core 2026.12.2, and checks the runtime integration.
+The unit-test step runs as the regular Ubuntu runner user and fails before
+invoking Pytest if its effective UID is 0.
 Hassfest and Marketplace validation run as separate jobs. The workflow starts
 on pushes to `feat/initial-release` and `main`, and on pull requests targeting
 `main`. Open **Actions → CI** or the pull request's **Checks** tab for the job
@@ -89,12 +92,30 @@ Once the workflow is present on the default branch, users with write access
 can select **Actions → CI → Run workflow** and choose a branch. See the
 [GitHub instructions for manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 
+## Run and review CodeQL
+
+The separate **CodeQL** workflow uses GitHub's advanced setup to scan Python
+with `build-mode: none`. It runs on pushes to `feat/initial-release` and `main`,
+on pull requests targeting `main`, and every Monday at 04:23 UTC. Scheduled
+and manual runs become available once the workflow is on the default branch.
+To start a manual run, open **Actions → CodeQL → Run workflow**. View results
+under **Security → Code scanning**.
+
+The workflow uses `contents: read` for checkout and `security-events: write`
+to upload results. The existing weekly GitHub Actions Dependabot configuration
+maintains the SHA pins and version comments. GitHub blocks advanced-workflow
+uploads while CodeQL default setup is enabled. See the
+[advanced setup guide](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/configure-code-scanning/configuring-advanced-setup-for-code-scanning).
+
+Validate workflow syntax locally with
+`actionlint .github/workflows/codeql.yaml`.
+
 ## Initial release verification
 
 On Linux ARM64 Docker with Python 3.14.10, Ruff lint and formatting passed,
-strict mypy found zero issues in ten runtime modules, all 19 unit tests passed,
-and the Home Assistant lifecycle test passed. The constrained install passed
-`pip check`. The smoke test reported six warnings from Home Assistant's HTTP
+strict mypy found zero issues in ten runtime modules, and all 22 unit tests
+and four Home Assistant tests passed as `nobody`. The constrained install
+passed `pip check`. The smoke test reported six warnings from Home Assistant's HTTP
 code and its dependencies. Hassfest 2026.12.2 also passed in Linux x86-64 Docker.
 The Marketplace job needs the workflow's GitHub token and access to the
 remote repository.
