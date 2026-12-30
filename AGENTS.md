@@ -46,6 +46,9 @@ Project requirements
 - Never work directly on the main branch.
 - Use conventional branch prefixes: feat/, fix/, refactor/, chore/, docs/.
 - Follow Conventional Commits.
+- When suggesting a commit message for changes that Codex materially
+  contributed to, include the following co-author trailer:
+  `Co-authored-by: Codex <codex@openai.com>`.
 - Do not stage, commit, push, merge, tag or publish without explicit approval.
 - Do not change the integration version without approval.
 
