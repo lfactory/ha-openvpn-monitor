@@ -83,10 +83,9 @@ strict mypy on `ubuntu-latest` with Python 3.14.10. The type check uses
 mypy 2.4.1, matching Core 2026.12.2, and checks the runtime integration.
 The unit-test step runs as the regular Ubuntu runner user and fails before
 invoking Pytest if its effective UID is 0.
-Hassfest and Marketplace validation run as separate jobs. The workflow starts
-on pushes to `feat/initial-release` and `main`, and on pull requests targeting
-`main`. Open **Actions → CI** or the pull request's **Checks** tab for the job
-logs.
+Hassfest and Marketplace validation run as separate jobs. The workflow runs
+on pull requests targeting `main`. Open **Actions → CI** or the pull request's
+**Checks** tab for the job logs.
 
 Once the workflow is present on the default branch, users with write access
 can select **Actions → CI → Run workflow** and choose a branch. See the
@@ -95,9 +94,9 @@ can select **Actions → CI → Run workflow** and choose a branch. See the
 ## Run and review CodeQL
 
 The separate **CodeQL** workflow uses GitHub's advanced setup to scan Python
-with `build-mode: none`. It runs on pushes to `feat/initial-release` and `main`,
-on pull requests targeting `main`, and every Monday at 04:23 UTC. Scheduled
-and manual runs become available once the workflow is on the default branch.
+with `build-mode: none`. It runs on pull requests targeting `main` and every
+Monday at 04:23 UTC. Scheduled and manual runs become available once the
+workflow is on the default branch.
 To start a manual run, open **Actions → CodeQL → Run workflow**. View results
 under **Security → Code scanning**.
 
