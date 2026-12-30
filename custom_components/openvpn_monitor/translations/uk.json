@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "OpenVPN Monitor",
-        "description": "Вкажіть доступний Home Assistant CSV-файл OpenVPN status-version 2. Якщо використовуєте Docker, змонтуйте його батьківський каталог лише для читання.",
+        "description": "Перед продовженням увімкніть створення статус-файлу OpenVPN у форматі `status-version 2` та надайте Home Assistant доступ до нього.\n\n[Інструкція з налаштування]({openvpn_setup_url})",
         "data": {
           "server_name": "Назва сервера",
           "status_path": "Шлях до status-файлу",

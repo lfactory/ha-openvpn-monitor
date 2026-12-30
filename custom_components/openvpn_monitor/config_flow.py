@@ -23,6 +23,8 @@ from .watcher import check_directory_watch
 if TYPE_CHECKING:
     from .coordinator import OpenVPNConfigEntry
 
+_OPENVPN_SETUP_URL = "https://github.com/lfactory/ha-openvpn-monitor#configure-openvpn"
+
 
 class _OptionsInput(TypedDict):
     stale_after: int
@@ -105,6 +107,7 @@ class OpenVPNConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+            description_placeholders={"openvpn_setup_url": _OPENVPN_SETUP_URL},
         )
 
     @staticmethod

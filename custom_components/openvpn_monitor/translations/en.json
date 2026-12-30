@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "OpenVPN Monitor",
-        "description": "Select a readable OpenVPN status-version 2 CSV file accessible to Home Assistant. If using Docker, mount its parent directory read-only to detect file replacement.",
+        "description": "Before continuing, enable the OpenVPN status file with `status-version 2` and make it accessible to Home Assistant.\n\n[Configuration instructions]({openvpn_setup_url})",
         "data": {
           "server_name": "Server name",
           "status_path": "Status file path",

@@ -90,6 +90,10 @@ async def test_openvpn_monitor_lifecycle():
                 "openvpn_monitor", context={"source": "user"}
             )
             assert flow["type"] == "form", flow
+            description_placeholders = {
+                "openvpn_setup_url": "https://github.com/lfactory/ha-openvpn-monitor#configure-openvpn"
+            }
+            assert flow["description_placeholders"] == description_placeholders
 
             # Submit failures through the real HA config flow; the flow must
             # remain open, retain the input and allow correction without reload.
@@ -108,6 +112,7 @@ async def test_openvpn_monitor_lifecycle():
                 assert response["type"] == "form", response
                 assert response["errors"] == {"status_path": error}, response
                 assert response["flow_id"] == flow["flow_id"], response
+                assert response["description_placeholders"] == description_placeholders
                 assert not hass.config_entries.async_entries("openvpn_monitor")
 
             await expect_error("status.log", "absolute_path")
@@ -176,6 +181,11 @@ async def test_openvpn_monitor_lifecycle():
                 translations = await async_get_translations(
                     hass, lang, "config", integrations={"openvpn_monitor"}
                 )
+                description = translations[
+                    "component.openvpn_monitor.config.step.user.description"
+                ]
+                assert "`status-version 2`" in description, lang
+                assert "]({openvpn_setup_url})" in description, lang
                 for error in errors:
                     key = f"component.openvpn_monitor.config.error.{error}"
                     assert translations.get(key), (lang, key, translations)
